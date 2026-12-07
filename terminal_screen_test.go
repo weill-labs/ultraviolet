@@ -29,8 +29,11 @@ func TestRenderBufferFillAreaMarksTouched(t *testing.T) {
 func TestTerminalScreenSetCellWritesThroughRenderBuffer(t *testing.T) {
 	var out bytes.Buffer
 	s := NewTerminalScreen(&out, Environ{"TERM=xterm-256color"})
-	if err := s.Resize(4, 2); err != nil {
-		t.Fatalf("resize: %v", err)
+	s.Resize(4, 2)
+	// Resize touches the rows it adds; start from a clean slate so the
+	// assertion below sees only what SetCell touched.
+	for i := range s.rbuf.Touched {
+		s.rbuf.Touched[i] = nil
 	}
 
 	cell := &Cell{Content: "A", Width: 1}
@@ -48,16 +51,12 @@ func TestTerminalScreenSetCellWritesThroughRenderBuffer(t *testing.T) {
 func TestTerminalScreenRenderUsesRenderBufferDirectly(t *testing.T) {
 	var out bytes.Buffer
 	s := NewTerminalScreen(&out, Environ{"TERM=xterm-256color"})
-	if err := s.Resize(3, 1); err != nil {
-		t.Fatalf("resize: %v", err)
-	}
+	s.Resize(3, 1)
 
 	s.rbuf.SetCell(0, 0, &Cell{Content: "A", Width: 1})
 	s.win.SetCell(0, 0, &Cell{Content: "B", Width: 1})
 
-	if err := s.Render(); err != nil {
-		t.Fatalf("render: %v", err)
-	}
+	s.Render()
 
 	if got := s.rend.curbuf.CellAt(0, 0); got == nil || got.Content != "A" {
 		t.Fatalf("expected renderer current buffer to use render buffer cell A, got %#v", got)
@@ -70,9 +69,7 @@ func TestTerminalScreenRenderUsesRenderBufferDirectly(t *testing.T) {
 func TestTerminalScreenDisplayClearsRenderBuffer(t *testing.T) {
 	var out bytes.Buffer
 	s := NewTerminalScreen(&out, Environ{"TERM=xterm-256color"})
-	if err := s.Resize(3, 1); err != nil {
-		t.Fatalf("resize: %v", err)
-	}
+	s.Resize(3, 1)
 
 	first := DrawableFunc(func(scr Screen, _ Rectangle) {
 		scr.SetCell(0, 0, &Cell{Content: "A", Width: 1})
@@ -100,9 +97,7 @@ func TestTerminalScreenDisplayClearsRenderBuffer(t *testing.T) {
 func TestStyledStringDrawUpdatesTerminalScreenBuffers(t *testing.T) {
 	var out bytes.Buffer
 	s := NewTerminalScreen(&out, Environ{"TERM=xterm-256color"})
-	if err := s.Resize(4, 1); err != nil {
-		t.Fatalf("resize: %v", err)
-	}
+	s.Resize(4, 1)
 
 	s.SetCell(3, 0, &Cell{Content: "Z", Width: 1})
 	NewStyledString("AB").Draw(s, s.Bounds())
@@ -119,16 +114,12 @@ func TestStyledStringDrawUpdatesTerminalScreenBuffers(t *testing.T) {
 
 func BenchmarkTerminalScreenRenderSparseUpdates(b *testing.B) {
 	s := NewTerminalScreen(io.Discard, Environ{"TERM=xterm-256color"})
-	if err := s.Resize(80, 24); err != nil {
-		b.Fatalf("resize: %v", err)
-	}
+	s.Resize(80, 24)
 
 	cell := &Cell{Content: "X", Width: 1}
 	activeX, activeY := 0, 0
 	s.SetCell(activeX, activeY, cell)
-	if err := s.Render(); err != nil {
-		b.Fatalf("prime render: %v", err)
-	}
+	s.Render()
 	if err := s.Flush(); err != nil {
 		b.Fatalf("prime flush: %v", err)
 	}
@@ -143,9 +134,7 @@ func BenchmarkTerminalScreenRenderSparseUpdates(b *testing.B) {
 		s.SetCell(activeX, activeY, nil)
 		s.SetCell(nextX, nextY, cell)
 
-		if err := s.Render(); err != nil {
-			b.Fatalf("render: %v", err)
-		}
+		s.Render()
 		if err := s.Flush(); err != nil {
 			b.Fatalf("flush: %v", err)
 		}

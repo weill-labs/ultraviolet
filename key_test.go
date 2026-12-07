@@ -168,6 +168,20 @@ func TestParseSequence(t *testing.T) {
 			},
 		},
 
+		// OSC 7501 program status support reply
+		seqTest{
+			[]byte("\x1b]7501;?\x07\x1b]7501;?\x1b\\\x1b]7501;?foo=1\x07"),
+			[]Event{
+				ProgramStatusSupportEvent{},
+				ProgramStatusSupportEvent{},
+				ProgramStatusSupportEvent{},
+			},
+		},
+		seqTest{
+			[]byte("\x1b]7501;state=idle\x07"),
+			[]Event{UnknownOscEvent("\x1b]7501;state=idle\x07")},
+		},
+
 		// Invalid Xterm modifyOtherKeys key sequence
 		seqTest{
 			[]byte("\x1b[27;3~"),
@@ -197,10 +211,10 @@ func TestParseSequence(t *testing.T) {
 		seqTest{
 			[]byte("\x1b[2;1$y\x1b[$y\x1b[2$y\x1b[2;$y"),
 			[]Event{
-				ModeReportEvent{Mode: ansi.KeyboardActionMode, Value: ansi.ModeSet},
+				ModeReportEvent{Mode: ansi.ModeKeyboardAction, Value: ansi.ModeSet},
 				UnknownCsiEvent("\x1b[$y"),
 				UnknownCsiEvent("\x1b[2$y"),
-				ModeReportEvent{Mode: ansi.KeyboardActionMode, Value: ansi.ModeNotRecognized},
+				ModeReportEvent{Mode: ansi.ModeKeyboardAction, Value: ansi.ModeNotRecognized},
 			},
 		},
 
@@ -220,7 +234,7 @@ func TestParseSequence(t *testing.T) {
 			[]Event{
 				UnknownCsiEvent("\x1b[?$y"),
 				UnknownCsiEvent("\x1b[?1049$y"),
-				ModeReportEvent{Mode: ansi.AltScreenSaveCursorMode, Value: ansi.ModeNotRecognized},
+				ModeReportEvent{Mode: ansi.ModeAltScreenSaveCursor, Value: ansi.ModeNotRecognized},
 			},
 		},
 
@@ -285,7 +299,7 @@ func TestParseSequence(t *testing.T) {
 			[]byte("\x1b\x1b[?2004;1$y"),
 			[]Event{
 				KeyPressEvent{Code: KeyEscape},
-				ModeReportEvent{Mode: ansi.BracketedPasteMode, Value: ansi.ModeSet},
+				ModeReportEvent{Mode: ansi.ModeBracketedPaste, Value: ansi.ModeSet},
 			},
 		},
 
@@ -440,7 +454,7 @@ func TestParseSequence(t *testing.T) {
 		// Invalid CSI sequence.
 		seqTest{
 			[]byte("\x1b[?2004;1$y"),
-			[]Event{ModeReportEvent{Mode: ansi.BracketedPasteMode, Value: ansi.ModeSet}},
+			[]Event{ModeReportEvent{Mode: ansi.ModeBracketedPaste, Value: ansi.ModeSet}},
 		},
 
 		// Invalid CSI sequence.
@@ -529,7 +543,7 @@ func TestParseSequence(t *testing.T) {
 		seqTest{
 			[]byte("\x1b_Gi=1337,q=1;EINVAL:your face\x1b\\"),
 			[]Event{KittyGraphicsEvent{
-				Options: kitty.Options{ID: 1337, Quite: 1},
+				Options: kitty.Options{ID: 1337, Quiet: 1},
 				Payload: []byte("EINVAL:your face"),
 			}},
 		},
@@ -614,6 +628,14 @@ func TestParseSequence(t *testing.T) {
 		seqTest{
 			[]byte("\x1b[8;10~"),
 			[]Event{KeyPressEvent{Mod: ModShift | ModMeta, Code: KeyEnd}},
+		},
+		seqTest{
+			[]byte("\x1b[6;6:2~"),
+			[]Event{KeyPressEvent{Mod: ModShift | ModCtrl, Code: KeyPgDown, IsRepeat: true}},
+		},
+		seqTest{
+			[]byte("\x1b[6;6:3~"),
+			[]Event{KeyReleaseEvent{Mod: ModShift | ModCtrl, Code: KeyPgDown}},
 		},
 		seqTest{
 			[]byte("\x1b[27;4u"),
@@ -1346,6 +1368,7 @@ func FuzzParseSequence(f *testing.F) {
 		f.Add(seq)
 	}
 	f.Add("\x1b]52;?\x07")                      // OSC 52
+	f.Add("\x1b]7501;?\x1b\\")                  // OSC 7501
 	f.Add("\x1b]11;rgb:0000/0000/0000\x1b\\")   // OSC 11
 	f.Add("\x1bP>|charm terminal(0.1.2)\x1b\\") // DCS (XTVERSION)
 	f.Add("\x1b_Gi=123\x1b\\")                  // APC
@@ -1831,6 +1854,72 @@ func TestParseSGRMouseEvent(t *testing.T) {
 
 		t.Run(tc.name, func(t *testing.T) {
 			actual := parseSGRMouseEvent(tc.buf.cmd, tc.buf.params)
+			if tc.expected != actual {
+				t.Fatalf("expected %#v but got %#v",
+					tc.expected,
+					actual,
+				)
+			}
+		})
+	}
+}
+
+func TestMousePixelToCell(t *testing.T) {
+	tt := []struct {
+		name     string
+		mouse    Mouse
+		ws       *Winsize
+		expected Mouse
+	}{
+		{
+			name:     "standard 80x24 terminal",
+			mouse:    Mouse{X: 480, Y: 312, Button: MouseLeft},
+			ws:       &Winsize{Row: 24, Col: 80, Xpixel: 560, Ypixel: 312},
+			expected: Mouse{X: 68, Y: 24, Button: MouseLeft},
+		},
+		{
+			name:     "top-left pixel",
+			mouse:    Mouse{X: 0, Y: 0, Button: MouseLeft},
+			ws:       &Winsize{Row: 24, Col: 80, Xpixel: 560, Ypixel: 312},
+			expected: Mouse{X: 0, Y: 0, Button: MouseLeft},
+		},
+		{
+			name:     "bottom-right pixel",
+			mouse:    Mouse{X: 559, Y: 311, Button: MouseRight},
+			ws:       &Winsize{Row: 24, Col: 80, Xpixel: 560, Ypixel: 312},
+			expected: Mouse{X: 79, Y: 23, Button: MouseRight},
+		},
+		{
+			name:     "exact cell boundary pixel",
+			mouse:    Mouse{X: 6, Y: 12, Button: MouseLeft},
+			ws:       &Winsize{Row: 24, Col: 80, Xpixel: 480, Ypixel: 288},
+			expected: Mouse{X: 1, Y: 1, Button: MouseLeft},
+		},
+		{
+			name:     "preserves modifiers",
+			mouse:    Mouse{X: 240, Y: 156, Button: MouseMiddle, Mod: ModAlt},
+			ws:       &Winsize{Row: 24, Col: 80, Xpixel: 560, Ypixel: 312},
+			expected: Mouse{X: 34, Y: 12, Button: MouseMiddle, Mod: ModAlt},
+		},
+		{
+			name:     "zero pixel dimensions returns zero cell",
+			mouse:    Mouse{X: 480, Y: 312, Button: MouseLeft},
+			ws:       &Winsize{Row: 24, Col: 80, Xpixel: 0, Ypixel: 0},
+			expected: Mouse{X: 0, Y: 0, Button: MouseLeft},
+		},
+		{
+			name:     "pixel position larger than window",
+			mouse:    Mouse{X: 1200, Y: 800, Button: MouseLeft},
+			ws:       &Winsize{Row: 24, Col: 80, Xpixel: 560, Ypixel: 312},
+			expected: Mouse{X: 171, Y: 61, Button: MouseLeft},
+		},
+	}
+
+	for i := range tt {
+		tc := tt[i]
+
+		t.Run(tc.name, func(t *testing.T) {
+			actual := MousePixelToCell(tc.mouse, tc.ws)
 			if tc.expected != actual {
 				t.Fatalf("expected %#v but got %#v",
 					tc.expected,
@@ -2592,9 +2681,14 @@ func TestKeystroke(t *testing.T) {
 			want: "rightsuper",
 		},
 		{
-			name: "key with base code",
-			key:  Key{Code: 'A', BaseCode: 'a'},
-			want: "a",
+			name: "non-ascii layout key with base code",
+			key:  Key{Code: 'с', BaseCode: 'c', Mod: ModCtrl},
+			want: "ctrl+c",
+		},
+		{
+			name: "dvorak key ignores base code",
+			key:  Key{Code: 's', BaseCode: ';', Mod: ModCtrl},
+			want: "ctrl+s",
 		},
 		{
 			name: "unknown key with base code",
